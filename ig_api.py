@@ -383,14 +383,26 @@ def _caption_from_html(page: str) -> str:
     return _html.unescape(block).strip()
 
 
-async def fetch_caption(url: str, proxy: Optional[str] = None) -> str:
-    """Post izohini qaytaradi; topilmasa yoki xato bo'lsa bo'sh satr."""
+def _http_proxy(proxy: Optional[str]) -> Optional[str]:
+    """aiohttp faqat http(s) proxy'ni biladi. Decodo bir portda HTTP ham, SOCKS5 ham
+    beradi, shuning uchun socks5://user:pass@host:port -> http://user:pass@host:port."""
+    if not proxy:
+        return None
+    low = proxy.lower()
+    if low.startswith(("http://", "https://")):
+        return proxy
+    for pref in ("socks5h://", "socks5://", "socks4://"):
+        if low.startswith(pref):
+            return "http://" + proxy[len(pref):]
+    return None
+
+
+async def _fetch_caption_embed(url: str, proxy: Optional[str]) -> str:
     m = _SHORTCODE_RE.search(url)
     if not m:
         return ""  # story/highlight — izohi yo'q
     embed = f"https://www.instagram.com/p/{m.group(1)}/embed/captioned/"
-    # aiohttp faqat http(s) proxy'ni qo'llaydi (socks5 bo'lsa proxy'siz).
-    px = proxy if proxy and proxy.lower().startswith("http") else None
+    px = _http_proxy(proxy)
     try:
         async with aiohttp.ClientSession(headers=_EMBED_HEADERS) as session:
             async with session.get(embed, proxy=px, timeout=CAPTION_TIMEOUT) as resp:
@@ -401,6 +413,48 @@ async def fetch_caption(url: str, proxy: Optional[str] = None) -> str:
     except Exception as e:
         log.info(f"IG izoh: embed sahifani olib bo'lmadi: {type(e).__name__}: {e}")
         return ""
-    cap = (_caption_from_json(page) or _caption_from_html(page) or "").strip()
-    log.info(f"IG izoh: {'topildi (' + str(len(cap)) + ' belgi)' if cap else 'topilmadi'}")
+    return (_caption_from_json(page) or _caption_from_html(page) or "").strip()
+
+
+# Cookie'siz izoh uchun Apify actor (post URL -> caption). Narxi ~ $0.0027 / post.
+# O'chirish: APIFY_CAPTION=0. Boshqa actor: APIFY_CAPTION_ACTOR=user~actor.
+APIFY_CAPTION_ON = (os.environ.get("APIFY_CAPTION", "1").strip() != "0")
+APIFY_CAPTION_ACTOR = (os.environ.get("APIFY_CAPTION_ACTOR") or "apify~instagram-scraper").strip()
+APIFY_CAPTION_TIMEOUT = aiohttp.ClientTimeout(total=100)
+
+
+async def _fetch_caption_apify(url: str) -> str:
+    if not (APIFY_TOKEN and APIFY_CAPTION_ON):
+        return ""
+    api = (f"https://api.apify.com/v2/acts/{APIFY_CAPTION_ACTOR}/run-sync-get-dataset-items")
+    body = {"directUrls": [url], "resultsType": "posts", "resultsLimit": 1}
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(api, json=body, headers={"Authorization": f"Bearer {APIFY_TOKEN}"},
+                                    timeout=APIFY_CAPTION_TIMEOUT) as resp:
+                if resp.status not in (200, 201):
+                    log.info(f"IG izoh (Apify): HTTP {resp.status}")
+                    return ""
+                items = await resp.json(content_type=None)
+    except Exception as e:
+        log.info(f"IG izoh (Apify): {type(e).__name__}: {e}")
+        return ""
+    if isinstance(items, list):
+        for it in items:
+            if isinstance(it, dict) and (it.get("caption") or "").strip():
+                return it["caption"].strip()
+    return ""
+
+
+async def fetch_caption(url: str, proxy: Optional[str] = None) -> str:
+    """Post izohini qaytaradi; topilmasa yoki xato bo'lsa bo'sh satr.
+    1) bepul: embed sahifa (proxy orqali); 2) Apify scraper (cookie kerak emas)."""
+    if not _SHORTCODE_RE.search(url):
+        return ""
+    cap = await _fetch_caption_embed(url, proxy)
+    src = "embed"
+    if not cap:
+        cap = await _fetch_caption_apify(url)
+        src = "apify"
+    log.info(f"IG izoh: {'topildi via ' + src + ' (' + str(len(cap)) + ' belgi)' if cap else 'topilmadi'}")
     return cap
