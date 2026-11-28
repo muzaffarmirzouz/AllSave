@@ -1684,15 +1684,56 @@ TG_DOWNLOAD_LIMIT = 20 * 1024 * 1024
 TOO_BIG_TEXT = "\u274C Video juda katta. Iltimos, 20 MB dan kichik video yuboring."
 
 
+def _ig_cookie_problem(path: str) -> str:
+    """Instagram cookies.txt'da login belgisi (sessionid) bormi? Muammo bo'lsa
+    sababini matn qilib qaytaradi, hammasi joyida bo'lsa bo'sh satr."""
+    try:
+        raw = open(path, "r", encoding="utf-8", errors="ignore").read()
+    except Exception:
+        return "Faylni o'qib bo'lmadi."
+    found = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if line.startswith("#HttpOnly_"):  # sessionid odatda shunday yoziladi
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#") or not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) >= 7 and "instagram.com" in parts[0]:
+            found[parts[5]] = parts[6]
+    if not found:
+        return "Faylda instagram.com cookie'lari topilmadi (Netscape cookies.txt formatida eksport qiling)."
+    if not found.get("sessionid"):
+        return ("Faylda `sessionid` yo'q, ya'ni Instagram'ga LOGIN qilinmagan "
+                "(faqat mehmon cookie'lari). Bot akkaunti bilan to'liq kirib "
+                "(bosh sahifa ochilgach) qayta eksport qiling.")
+    return ""
+
+
 async def _handle_cookies_upload(message: Message, bot: Bot, kind: str):
     """/setcookies_ig yoki /setcookies_yt buyrug'idan keyin yuborilgan
-    cookies.txt faylini doimiy joyga saqlaydi va darhol ishlatishni boshlaydi."""
+    cookies.txt faylini doimiy joyga saqlaydi va darhol ishlatishni boshlaydi.
+    Instagram uchun avval faylda login (sessionid) borligi tekshiriladi —
+    yo'q bo'lsa eski (ishlayotgan) cookie'lar ustiga yozilmaydi."""
     filename = "ig_cookies.txt" if kind == "ig" else "yt_cookies.txt"
     target_path = os.path.join(PERSIST_DIR, filename)
+    tmp_path = target_path + ".new"
     try:
         file_info = await bot.get_file(message.document.file_id)
         os.makedirs(PERSIST_DIR, exist_ok=True)
-        await bot.download_file(file_info.file_path, destination=target_path)
+        await bot.download_file(file_info.file_path, destination=tmp_path)
+        if kind == "ig":
+            problem = _ig_cookie_problem(tmp_path)
+            if problem:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+                await message.answer(
+                    "\u274C Bu cookies.txt qabul qilinmadi.\n" + problem
+                    + "\n\nAvvalgi cookie'lar o'zgarmadi.")
+                return
+        os.replace(tmp_path, target_path)
         global IG_COOKIES_FILE, YT_COOKIES_FILE
         if kind == "ig":
             IG_COOKIES_FILE = target_path
