@@ -24,7 +24,9 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import uuid
+from urllib.parse import urlsplit, parse_qsl, urlencode
 from datetime import datetime, timezone
 
 from aiogram import Bot, Dispatcher, Router, F
@@ -397,6 +399,86 @@ def track_user(user_id: int, username: str):
     )
     conn.commit()
     conn.close()
+
+
+# ----------------------------------------------------------------------
+# HAVOLA KESHI: bir marta yuborilgan video/rasm Telegram'dagi file_id bilan
+# eslab qolinadi. Xuddi shu havola qayta so'ralsa hech narsa yuklab olinmaydi —
+# natija bir soniyada ketadi. Logo/outro yoqilgan foydalanuvchilar uchun
+# (ularning videosi o'zgartiriladi) kesh ishlatilmaydi.
+# ----------------------------------------------------------------------
+LINK_CACHE_TTL = int(os.environ.get("LINK_CACHE_DAYS", "30")) * 86400
+_TRACK_PARAMS = {"igsh", "igshid", "si", "feature", "fbclid", "share_id", "is_from_webapp",
+                 "sender_device", "bqrl", "t", "gclid", "pp", "ab_channel", "app", "ref"}
+
+
+def _cache_key(url: str) -> str:
+    try:
+        u = urlsplit(url.strip())
+    except Exception:
+        return ""
+    if u.scheme not in ("http", "https"):
+        return ""
+    host = (u.netloc or "").lower()
+    for pref in ("www.", "m."):
+        if host.startswith(pref):
+            host = host[len(pref):]
+    path = (u.path or "").rstrip("/")
+    if host == "instagram.com":
+        m = re.search(r"/(?:[A-Za-z0-9_.]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)", path)
+        if m:
+            return f"instagram.com/{'reel' if m.group(1) in ('reel', 'reels') else m.group(1)}/{m.group(2)}"
+        return f"instagram.com{path}"  # story va boshqalar — query'siz
+    q = [(k, v) for k, v in parse_qsl(u.query) if k.lower() not in _TRACK_PARAMS and not k.lower().startswith("utm_")]
+    return f"{host}{path}" + (("?" + urlencode(q)) if q else "")
+
+
+def _cache_conn():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""CREATE TABLE IF NOT EXISTS link_cache (
+        key TEXT PRIMARY KEY, kind TEXT, file_id TEXT, caption TEXT, created INTEGER)""")
+    return conn
+
+
+def cache_get(url: str):
+    key = _cache_key(url)
+    if not key:
+        return None
+    try:
+        conn = _cache_conn()
+        row = conn.execute("SELECT kind, file_id, caption, created FROM link_cache WHERE key = ?", (key,)).fetchone()
+        conn.close()
+    except Exception as e:
+        log.warning(f"Kesh o'qishda xato: {e}")
+        return None
+    if not row or time.time() - (row[3] or 0) > LINK_CACHE_TTL:
+        return None
+    return row[0], row[1], row[2]
+
+
+def cache_put(url: str, kind: str, file_id: str, caption: str) -> None:
+    key = _cache_key(url)
+    if not key or not file_id:
+        return
+    try:
+        conn = _cache_conn()
+        conn.execute("INSERT OR REPLACE INTO link_cache (key, kind, file_id, caption, created) VALUES (?,?,?,?,?)",
+                     (key, kind, file_id, caption, int(time.time())))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        log.warning(f"Kesh yozishda xato: {e}")
+
+
+def cache_delete(url: str) -> None:
+    key = _cache_key(url)
+    try:
+        conn = _cache_conn()
+        conn.execute("DELETE FROM link_cache WHERE key = ?", (key,))
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
 
 
 def get_user_lang(user_id: int) -> str:
@@ -2339,6 +2421,28 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
     match = URL_IN_TEXT_RE.search(message.text)
     url = match.group(0) if match else message.text.strip()
 
+    # Logo/outro yoqilgan bo'lsa natija foydalanuvchiga xos — kesh ishlatilmaydi.
+    _uid = message.from_user.id
+    has_custom = bool(
+        (get_user_logo_enabled(_uid) and _find_user_logo(_uid))
+        or (get_user_outro_enabled(_uid) and _find_user_outro(_uid))
+    )
+    if not has_custom:
+        hit = cache_get(url)
+        if hit:
+            _kind, _fid, _cap = hit
+            try:
+                if _kind == "photo":
+                    await bot.send_photo(chat_id=message.chat.id, photo=_fid, caption=_cap)
+                else:
+                    await bot.send_video(chat_id=message.chat.id, video=_fid, caption=_cap,
+                                         supports_streaming=True, reply_markup=find_music_keyboard(lang))
+                log.info(f"Kesh: {_kind} darhol yuborildi ({url})")
+                return
+            except Exception as e:
+                log.warning(f"Kesh file_id ishlamadi, qayta yuklanadi: {e}")
+                cache_delete(url)
+
     status = await message.answer(t("downloading", lang))
 
     tmp_dir = tempfile.mkdtemp()
@@ -2484,7 +2588,7 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
                 # API izoh bermaydi — embed sahifadan PARALLEL urinib ko'ramiz.
                 ig_caption_task = asyncio.create_task(ig_api.fetch_caption(url, PROXY_URL))
                 try:
-                    api_paths = await ig_api.download_instagram(url, tmp_dir, MAX_TELEGRAM_MB)
+                    api_media = await ig_api.fetch_media(url)
                 except Exception as api_err:
                     ig_caption_task.cancel()
                     log.warning(f"IG API ham ishlamadi: {api_err}")
@@ -2494,6 +2598,28 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
                     ig_izoh = await asyncio.wait_for(ig_caption_task, timeout=(75 if ig_api.APIFY_CAPTION_ON else 20))
                 except Exception:
                     ig_izoh = ""
+                # TEZ YO'L: bitta video, logo/outro yo'q — havolani Telegram'ning
+                # o'ziga beramiz (Railway'ga yuklab, qayta yuklash shart emas).
+                if (len(api_media) == 1 and ig_api.is_video_item(api_media[0]) and not has_custom):
+                    try:
+                        await safe_edit(status, t("uploading", lang))
+                        _cap = _build_caption({"description": ig_izoh})
+                        _sent = await bot.send_video(
+                            chat_id=message.chat.id, video=api_media[0]["url"], caption=_cap,
+                            supports_streaming=True, reply_markup=find_music_keyboard(lang),
+                        )
+                        cache_put(url, "video", _sent.video.file_id, _cap)
+                        await status.delete()
+                        log.info(f"IG API: URL orqali yuborildi ({url})")
+                        return
+                    except Exception as e:
+                        log.info(f"URL orqali yuborish bo'lmadi, yuklab olinadi: {type(e).__name__}: {e}")
+                try:
+                    api_paths = await ig_api.download_items(api_media, tmp_dir, MAX_TELEGRAM_MB)
+                except Exception as api_err:
+                    log.warning(f"IG API fayllarni yuklay olmadi: {api_err}")
+                    await ig_api.report_api_error(api_err)
+                    raise old_err
                 result = {"path": api_paths[0], "description": ig_izoh}
             downloaded_path = result.get("path")
 
@@ -2522,11 +2648,16 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
                 await safe_edit(status, t("too_large", lang).format(size=size_mb, max=MAX_TELEGRAM_MB))
                 return
             await safe_edit(status, t("uploading", lang))
-            await bot.send_photo(
+            _pcap = _build_image_caption(result.get("description") or result.get("title") or "")
+            _psent = await bot.send_photo(
                 chat_id=message.chat.id,
                 photo=FSInputFile(downloaded_path),
-                caption=_build_image_caption(result.get("description") or result.get("title") or ""),
+                caption=_pcap,
             )
+            try:
+                cache_put(url, "photo", _psent.photo[-1].file_id, _pcap)
+            except Exception:
+                pass
             await status.delete()
             return
 
@@ -2605,14 +2736,20 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
             extra["thumbnail"] = FSInputFile(thumb_path)
 
         await safe_edit(status, t("uploading", lang))
-        await bot.send_video(
+        _vcap = _build_caption(result)
+        _vsent = await bot.send_video(
             chat_id=message.chat.id,
             video=FSInputFile(downloaded_path),
-            caption=_build_caption(result),
+            caption=_vcap,
             supports_streaming=True,
             reply_markup=find_music_keyboard(lang),
             **extra,
         )
+        if not applied_something:
+            try:
+                cache_put(url, "video", _vsent.video.file_id, _vcap)
+            except Exception:
+                pass
         await status.delete()
 
     except yt_dlp.utils.DownloadError as e:

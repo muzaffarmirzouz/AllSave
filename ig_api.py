@@ -19,6 +19,7 @@ Narxi (2026-11): muvaffaqiyatli so'rov uchun ~$0.0004 (1000 tasi ~$0.40).
 Xizmat tomonidagi xatolar (timeout, rate-limit) uchun pul olinmaydi.
 """
 
+import asyncio
 import logging
 import os
 from typing import List, Optional
@@ -120,32 +121,48 @@ async def _download_one(session: aiohttp.ClientSession, item: dict, out_dir: str
     return path
 
 
-async def download_instagram(url: str, out_dir: str, max_mb: int = 50, max_items: int = 30) -> List[str]:
-    """Instagram havolasidagi barcha media fayllarni out_dir'ga yuklaydi va
-    ularning yo'llarini (tartib bilan) qaytaradi. Xato bo'lsa IgApiError."""
+def is_video_item(item: dict) -> bool:
+    ft = str(item.get("fileType") or "").lower()
+    u = str(item.get("url") or "").lower().split("?")[0]
+    return "video" in ft or u.endswith((".mp4", ".mov", ".webm"))
+
+
+async def fetch_media(url: str) -> list:
+    """Apify API'dan media ro'yxatini (url + fileType) oladi, YUKLAB OLMAYDI.
+    Vaqtinchalik xatoda bir marta qayta uradi. Xato bo'lsa IgApiError."""
     if not enabled():
         raise IgApiError("DISABLED")
-    max_bytes = max_mb * 1024 * 1024
     async with aiohttp.ClientSession() as session:
-        # Xizmat tomonidagi vaqtinchalik xatolar (UPSTREAM_TIMEOUT, rate-limit,
-        # 5xx) — bir marta qayta urinamiz. Bunday so'rovlar uchun pul olinmaydi.
         try:
-            media = await _fetch_media_list(session, url)
+            return await _fetch_media_list(session, url)
         except IgApiError as e:
             if e.code not in RETRYABLE_CODES and not e.code.startswith("HTTP_5"):
                 raise
             log.info(f"IG API vaqtinchalik xato ({e.code}) — 3 soniyadan keyin qayta urinish")
             await asyncio.sleep(3)
-            media = await _fetch_media_list(session, url)
-        paths = []
+            return await _fetch_media_list(session, url)
+
+
+async def download_items(media: list, out_dir: str, max_mb: int = 50, max_items: int = 30) -> List[str]:
+    """fetch_media() natijasidagi fayllarni out_dir'ga yuklaydi."""
+    max_bytes = max_mb * 1024 * 1024
+    paths = []
+    async with aiohttp.ClientSession() as session:
         for i, item in enumerate(media[:max_items]):
             p = await _download_one(session, item, out_dir, i, max_bytes)
             if p:
                 paths.append(p)
     if not paths:
         raise IgApiError("NO_FILES")
-    log.info(f"IG API: {len(paths)} ta fayl yuklandi ({url})")
+    log.info(f"IG API: {len(paths)} ta fayl yuklandi")
     return paths
+
+
+async def download_instagram(url: str, out_dir: str, max_mb: int = 50, max_items: int = 30) -> List[str]:
+    """Instagram havolasidagi barcha media fayllarni out_dir'ga yuklaydi va
+    ularning yo'llarini (tartib bilan) qaytaradi. Xato bo'lsa IgApiError."""
+    media = await fetch_media(url)
+    return await download_items(media, out_dir, max_mb, max_items)
 
 
 # ======================================================================
