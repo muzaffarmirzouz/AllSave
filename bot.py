@@ -142,6 +142,9 @@ async def _throttle_instagram():
 IG_COOKIE_ALERT_COOLDOWN = float(os.environ.get("IG_COOKIE_ALERT_COOLDOWN_SECONDS", str(6 * 3600)))
 _ig_cookie_alert_lock = asyncio.Lock()
 _ig_last_cookie_alert_ts = 0.0
+# Endi Apify bor — cookie majburiy emas, shuning uchun ogohlantirish standart
+# holatda O'CHIQ. Qayta yoqish: Railway Variables -> IG_COOKIE_ALERTS=1.
+IG_COOKIE_ALERTS_ON = os.environ.get("IG_COOKIE_ALERTS", "0").strip() == "1"
 
 
 async def _maybe_alert_owner_ig_cookie_issue(bot: Bot, err_text: str):
@@ -151,7 +154,7 @@ async def _maybe_alert_owner_ig_cookie_issue(bot: Bot, err_text: str):
     o'sha foydalanuvchi bilan hali /start bosmagan), jim o'tkazib yuboriladi —
     bu asosiy oqimni (foydalanuvchiga javob berishni) to'xtatmasligi kerak."""
     global _ig_last_cookie_alert_ts
-    if not OWNER_CHAT_IDS:
+    if not IG_COOKIE_ALERTS_ON or not OWNER_CHAT_IDS:
         return
     async with _ig_cookie_alert_lock:
         now = asyncio.get_event_loop().time()
