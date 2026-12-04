@@ -2491,7 +2491,7 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
                     await ig_api.report_api_error(api_err)
                     raise old_err  # -> pastdagi gallery-dl zaxiralari
                 try:
-                    ig_izoh = await asyncio.wait_for(ig_caption_task, timeout=75)
+                    ig_izoh = await asyncio.wait_for(ig_caption_task, timeout=20)
                 except Exception:
                     ig_izoh = ""
                 result = {"path": api_paths[0], "description": ig_izoh}

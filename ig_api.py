@@ -417,8 +417,8 @@ async def _fetch_caption_embed(url: str, proxy: Optional[str]) -> str:
 
 
 # Cookie'siz izoh uchun Apify actor (post URL -> caption). Narxi ~ $0.0027 / post.
-# O'chirish: APIFY_CAPTION=0. Boshqa actor: APIFY_CAPTION_ACTOR=user~actor.
-APIFY_CAPTION_ON = (os.environ.get("APIFY_CAPTION", "1").strip() != "0")
+# Yoqish: APIFY_CAPTION=1 (default o'chiq). Boshqa actor: APIFY_CAPTION_ACTOR=user~actor.
+APIFY_CAPTION_ON = (os.environ.get("APIFY_CAPTION", "0").strip() == "1")  # sekin va pullik: default O'CHIQ
 APIFY_CAPTION_ACTOR = (os.environ.get("APIFY_CAPTION_ACTOR") or "apify~instagram-scraper").strip()
 APIFY_CAPTION_TIMEOUT = aiohttp.ClientTimeout(total=100)
 
