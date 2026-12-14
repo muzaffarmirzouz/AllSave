@@ -1423,6 +1423,7 @@ PERMANENT_DL_ERROR_PATTERNS = (
     "no video formats",
     "no video could be found",
     "there is no video in this post",
+    "no video found",
     "http error 404",
     "copyright",
 )
@@ -2766,6 +2767,7 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
             "no video formats",
             "no video could be found",
             "there is no video in this post",
+            "no video found",  # Facebook: post video emas (rasm) yoki yopiq
         )
         if any(p in err_text for p in no_video_patterns):
             try:
