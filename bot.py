@@ -112,6 +112,49 @@ DOWNLOAD_HARD_TIMEOUT = int(os.environ.get("DOWNLOAD_HARD_TIMEOUT", "240"))
 # Butun so'rov (yuklash + qayta ishlash + yuborish) uchun yuqori chegara.
 JOB_HARD_TIMEOUT = int(os.environ.get("JOB_HARD_TIMEOUT", "600"))
 
+# YouTube yo'nalishi: YT_PROXY_MODE ("proxy"/"direct") — asosiy yo'l. YouTube
+# "Sign in to confirm you're not a bot" desa, bot avtomatik ikkinchi yo'lga
+# (proxy <-> to'g'ridan-to'g'ri) o'tadi va YT_ROUTE_FLIP_MIN daqiqa o'shanda
+# qoladi. Shunda bir IP bloklansa YouTube yuklash to'xtab qolmaydi.
+YT_BOTCHECK_WORDS = ("confirm you're not a bot", "confirm you\u2019re not a bot", "not a bot", "sign in to confirm")
+YT_ROUTE_FLIP_SECONDS = int(os.environ.get("YT_ROUTE_FLIP_MIN", "60")) * 60
+_yt_flip_until = 0.0
+
+
+def yt_use_proxy() -> bool:
+    if not PROXY_URL:
+        return False
+    base = os.environ.get("YT_PROXY_MODE", "proxy").strip().lower() != "direct"
+    return (not base) if time.monotonic() < _yt_flip_until else base
+
+
+def yt_is_botcheck(err) -> bool:
+    s = str(err).lower()
+    return any(w in s for w in YT_BOTCHECK_WORDS)
+
+
+def yt_report_botcheck() -> bool:
+    """Bot-tekshiruvi uchradi: yo'nalishni almashtiradi. Almashtirildi
+    (ya'ni qayta urinishga ma'no bor) bo'lsa True."""
+    global _yt_flip_until
+    if not PROXY_URL:
+        return False
+    if time.monotonic() < _yt_flip_until:
+        _yt_flip_until = 0.0  # ikkinchi yo'l ham bloklangan — asosiyga qaytamiz
+        log.warning("YouTube: ikkinchi yo'l ham bot-tekshiruvi berdi, asosiy yo'lga qaytildi")
+    else:
+        _yt_flip_until = time.monotonic() + YT_ROUTE_FLIP_SECONDS
+        log.warning(f"YouTube: bot-tekshiruvi — yo'nalish almashtirildi (proxy={'ha' if yt_use_proxy() else 'yoq'})")
+    return True
+
+
+def yt_apply_route(opts: dict) -> dict:
+    if yt_use_proxy():
+        opts["proxy"] = PROXY_URL
+    else:
+        opts.pop("proxy", None)
+    return opts
+
 
 class _JobSlot:
     """download_semaphore'dan bitta joy oladi va uni JOB_HARD_TIMEOUT
@@ -1496,6 +1539,17 @@ async def _download_with_retry(url: str, ydl_opts: dict, attempts: int = 3) -> d
         except yt_dlp.utils.DownloadError as e:
             last_error = e
             err_text = str(e).lower()
+            if ("youtube.com" in url or "youtu.be" in url) and yt_is_botcheck(e) and not ydl_opts.get("_yt_rerouted"):
+                if yt_report_botcheck():
+                    ydl_opts["_yt_rerouted"] = True
+                    yt_apply_route(ydl_opts)
+                    log.info("YouTube: boshqa yo'l bilan qayta urinilmoqda")
+                    try:
+                        return await asyncio.wait_for(
+                            asyncio.to_thread(_download_video_sync, url, ydl_opts), timeout=DOWNLOAD_HARD_TIMEOUT)
+                    except asyncio.TimeoutError:
+                        raise yt_dlp.utils.DownloadError("ERROR: download timed out (unsupported url)")
+                raise
             # Doimiy xatolar (havola noto'g'ri, video yopiq/o'chirilgan, postda
             # video yo'q) — qayta urinish foyda bermaydi, faqat foydalanuvchini
             # 12 soniya kuttirib, yuklash navbatini band qiladi. Darhol
@@ -2568,8 +2622,9 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
     #   "proxy"  (standart) — PROXY_URL orqali;
     #   "direct" — proxysiz, Railway IP'dan to'g'ridan-to'g'ri.
     # Cookie qaysi IP'dan olingan bo'lsa, shu IP'dan ishlatilgani ma'qul.
-    yt_mode = os.environ.get("YT_PROXY_MODE", "proxy").strip().lower()
-    if PROXY_URL and not (is_yt and yt_mode == "direct"):
+    if is_yt:
+        yt_apply_route(ydl_opts)
+    elif PROXY_URL:
         ydl_opts["proxy"] = PROXY_URL
     if is_yt:
         # YouTube uchun alohida sifat qoidasi: balandlik chegarasi

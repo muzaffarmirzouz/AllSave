@@ -312,8 +312,7 @@ def _yt_base_opts() -> dict:
     opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
     if getattr(B, "YT_COOKIES_FILE", None):
         opts["cookiefile"] = B.YT_COOKIES_FILE
-    yt_mode = os.environ.get("YT_PROXY_MODE", "proxy").strip().lower()
-    if getattr(B, "PROXY_URL", "") and yt_mode != "direct":
+    if getattr(B, "PROXY_URL", "") and B.yt_use_proxy():
         opts["proxy"] = B.PROXY_URL
     for name in ("deno", "node", "bun"):
         p = shutil.which(name)
@@ -734,7 +733,16 @@ async def cb_select(callback: CallbackQuery, bot: Bot):
             except Exception:
                 pass
             t0 = time.monotonic()
-            res = await asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir)
+            try:
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir), timeout=240)
+            except yt_dlp.utils.DownloadError as e:
+                B = bot_mod()
+                if not (B.yt_is_botcheck(e) and B.yt_report_botcheck()):
+                    raise
+                logger.info("music: YouTube bot-tekshiruvi — boshqa yo'l bilan qayta urinilmoqda")
+                res = await asyncio.wait_for(
+                    asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir), timeout=240)
             t_dl = time.monotonic() - t0
 
         size_mb = os.path.getsize(res["path"]) / (1024 * 1024)

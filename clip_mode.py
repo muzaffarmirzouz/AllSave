@@ -344,8 +344,7 @@ def _build_ydl_opts(tmp_dir: str, ranges_fn=None, fallback: bool = False, source
     }
     if getattr(B, "YT_COOKIES_FILE", None):
         opts["cookiefile"] = B.YT_COOKIES_FILE
-    yt_mode = os.environ.get("YT_PROXY_MODE", "proxy").strip().lower()
-    if getattr(B, "PROXY_URL", "") and yt_mode != "direct":
+    if getattr(B, "PROXY_URL", "") and B.yt_use_proxy():
         opts["proxy"] = B.PROXY_URL
     for name in ("deno", "node", "bun"):
         p = shutil.which(name)
@@ -477,8 +476,7 @@ def _diagnose_section_failure(info: dict, start: int, ydl=None) -> None:
     try:
         B = _bot_mod()
         proxy = None
-        yt_mode = os.environ.get("YT_PROXY_MODE", "proxy").strip().lower()
-        if getattr(B, "PROXY_URL", "") and yt_mode != "direct":
+        if getattr(B, "PROXY_URL", "") and B.yt_use_proxy():
             proxy = B.PROXY_URL
         ver = getattr(getattr(yt_dlp, "version", None), "__version__", "?")
         lines.append(
@@ -623,6 +621,15 @@ async def _download_with_retry(url: str, start: int, end: int, tmp_dir: str, on_
             err = str(e).lower()
             logger.warning(f"/clip tezkor usul xatosi: {e}")
             fast_diag = _last_diag
+            _B = _bot_mod()
+            if _B.yt_is_botcheck(e) and _B.yt_report_botcheck():
+                logger.info("/clip: YouTube bot-tekshiruvi — boshqa yo'l bilan qayta urinilmoqda")
+                await asyncio.to_thread(_clean_dir, tmp_dir)
+                try:
+                    return await asyncio.to_thread(_clip_download_sync, url, start, end, tmp_dir, False, source_height)
+                except yt_dlp.utils.DownloadError as e2:
+                    e, err = e2, str(e2).lower()
+                    logger.warning(f"/clip ikkinchi yo'l ham xato: {e2}")
             if not CLIP_FALLBACK or any(p in err for p in permanent_words):
                 if on_diag is not None and fast_diag:
                     await on_diag(fast_diag)
