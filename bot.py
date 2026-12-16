@@ -2979,6 +2979,7 @@ async def main():
         BotCommand(command="pause", description="Kalit berishni to'xtatish (\"KEYlar yangilanmoqda\")"),
         BotCommand(command="resume", description="Kalit berishni qayta yoqish"),
         BotCommand(command="wifistat", description="WiFi: bugun berilgan kodlar"),
+        BotCommand(command="wifilog", description="WiFi: kim qachon ulangan (raqam/MAC bo'yicha qidirish)"),
     ]
     for owner_id in OWNER_CHAT_IDS:
         try:

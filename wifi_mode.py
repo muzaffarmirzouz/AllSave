@@ -182,6 +182,14 @@ def _conn():
         " created_ts INTEGER NOT NULL)"
     )
     conn.execute("CREATE INDEX IF NOT EXISTS wifi_codes_ts ON wifi_codes(created_ts)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS wifi_sessions ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " ts INTEGER NOT NULL,"
+        " code TEXT, phone TEXT, user_id INTEGER,"
+        " mac TEXT, ip TEXT, event TEXT, cause TEXT)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS wifi_sessions_ts ON wifi_sessions(ts)")
     return conn
 
 
@@ -247,6 +255,39 @@ def _pending_codes() -> list:
     return [r[0] for r in rows]
 
 
+def _log_session(code: str, mac: str, ip: str, event: str, cause: str):
+    conn = _conn()
+    row = conn.execute("SELECT user_id, phone FROM wifi_codes WHERE code = ?", (code,)).fetchone()
+    uid, phone = (row[0], row[1]) if row else (None, None)
+    conn.execute(
+        "INSERT INTO wifi_sessions (ts, code, phone, user_id, mac, ip, event, cause) VALUES (?,?,?,?,?,?,?,?)",
+        (int(datetime.now(timezone.utc).timestamp()), code, phone, uid, mac, ip, event, cause),
+    )
+    # 1 yildan eski yozuvlarni tozalaymiz
+    conn.execute("DELETE FROM wifi_sessions WHERE ts < ?",
+                 (int(datetime.now(timezone.utc).timestamp()) - 366 * 86400,))
+    conn.commit()
+    conn.close()
+
+
+def _session_rows(query: str = "", limit: int = 30) -> list:
+    conn = _conn()
+    if query:
+        q = "%" + query.replace("+", "").replace(" ", "") + "%"
+        rows = conn.execute(
+            "SELECT ts, code, phone, mac, ip, event, cause FROM wifi_sessions "
+            "WHERE replace(phone,'+','') LIKE ? OR mac LIKE ? OR code LIKE ? "
+            "ORDER BY id DESC LIMIT ?", (q, "%" + query.upper() + "%", q, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT ts, code, phone, mac, ip, event, cause FROM wifi_sessions "
+            "ORDER BY id DESC LIMIT ?", (limit,),
+        ).fetchall()
+    conn.close()
+    return rows
+
+
 def _stats_today():
     conn = _conn()
     n = conn.execute("SELECT COUNT(*) FROM wifi_codes WHERE day = ?", (_today(),)).fetchone()[0]
@@ -256,6 +297,25 @@ def _stats_today():
 
 
 # ------------------------------------------------------------------ obuna
+
+_ALERTED = {}
+
+
+async def _alert_owners(bot: Bot, ch: str, err: str):
+    now = datetime.now(timezone.utc).timestamp()
+    if now - _ALERTED.get(ch, 0) < 3600:
+        return
+    _ALERTED[ch] = now
+    for oid in getattr(bot_mod(), "OWNER_CHAT_IDS", []):
+        try:
+            await bot.send_message(
+                oid,
+                f"⚠️ WiFi: {ch} kanaliga obunani tekshirib bo'lmadi, mijozlar obunasiz kod olyapti.\n"
+                f"Sabab: {err[:200]}\n\nBotni shu kanalga admin qiling yoki kanal nomini tekshiring.",
+            )
+        except Exception:
+            pass
+
 
 async def _missing_channels(bot: Bot, user_id: int) -> list:
     missing = []
@@ -268,6 +328,7 @@ async def _missing_channels(bot: Bot, user_id: int) -> list:
             # Bot kanalda admin emas yoki kanal nomi xato — mijozni to'xtatmaymiz,
             # lekin logga yozamiz (egasi tuzatishi uchun).
             logger.warning(f"WiFi: {ch} a'zoligini tekshirib bo'lmadi: {e}")
+            await _alert_owners(bot, ch, str(e))
     return missing
 
 
@@ -375,6 +436,28 @@ async def cmd_wifistat(message: Message):
     )
 
 
+@wifi_router.message(F.text.startswith("/wifilog"))
+async def cmd_wifilog(message: Message):
+    owners = getattr(bot_mod(), "OWNER_CHAT_IDS", [])
+    if message.from_user.id not in owners:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    rows = _session_rows(query, 40 if query else 30)
+    if not rows:
+        await message.answer("📶 WiFi jurnali: hech narsa topilmadi.")
+        return
+    lines = []
+    for ts, code, phone, mac, ip, event, cause in rows:
+        t = datetime.fromtimestamp(ts, TZ).strftime("%d.%m %H:%M")
+        mark = "🟢 kirdi" if event == "in" else "🔴 chiqdi"
+        extra = f" ({cause})" if event != "in" and cause else ""
+        lines.append(f"{t} {mark}{extra}\n   {phone or '?'} · {mac or '?'} · kod {code}")
+    head = f"📶 WiFi jurnali" + (f" — «{html.escape(query)}»" if query else " (oxirgi 30)")
+    text = head + "\n\n" + "\n".join(html.escape(l) for l in lines)
+    await message.answer(text[:4000])
+
+
 # ------------------------------------------------------------------ HTTP (router uchun)
 
 LOGIN_HTML = """<!DOCTYPE html>
@@ -404,7 +487,7 @@ button{width:100%;background:#ff3b4f;color:#fff;border:0;border-radius:12px;padd
 </style></head>
 <body><div class="card">
 <h1>NAMCITY <span>FREE</span> WIFI</h1>
-<p class="sub">1 soat bepul internet</p>
+<p class="sub">2 soat bepul internet</p>
 <div class="step"><b>1.</b> Telegram'da kod oling — botga <b>/wifi</b> deb yozing yoki pastdagi tugmani bosing.</div>
 <a class="tg" href="https://t.me/__BOT__?start=wifi">📲 Telegram'da kod olish</a>
 <div class="step"><b>2.</b> Botdan kelgan 6 xonali kodni shu yerga yozing:</div>
@@ -441,6 +524,21 @@ async def _h_pending(request: web.Request):
     return web.Response(text="".join(c + ";" for c in codes), content_type="text/plain")
 
 
+async def _h_log(request: web.Request):
+    key = _router_key()
+    q = request.query
+    if not key or q.get("key") != key:
+        return web.Response(status=403, text="forbidden")
+    code = (q.get("code") or "")[:20]
+    if code:
+        try:
+            _log_session(code, (q.get("mac") or "")[:20].upper(), (q.get("ip") or "")[:40],
+                         "in" if q.get("ev") == "in" else "out", (q.get("cause") or "")[:60])
+        except Exception as e:
+            logger.error(f"WiFi jurnal xatosi: {e}")
+    return web.Response(text="ok")
+
+
 async def _h_login(request: web.Request):
     return web.Response(text=_login_html(), content_type="text/html", charset="utf-8")
 
@@ -454,9 +552,10 @@ async def start_wifi_web():
     app = web.Application()
     app.router.add_get("/wifi/pending", _h_pending)
     app.router.add_get("/wifi/login.html", _h_login)
+    app.router.add_get("/wifi/log", _h_log)
     app.router.add_get("/health", _h_health)
     app.router.add_get("/", _h_health)
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     port = int(os.environ.get("PORT", "8080"))
     site = web.TCPSite(runner, "0.0.0.0", port)
