@@ -105,6 +105,42 @@ MAX_VIDEO_RES = (os.environ.get("MAX_VIDEO_RES", "720").strip() or "720")
 # Railway'da MAX_CONCURRENT_DOWNLOADS o'zgaruvchisi orqali oshirish/kamaytirish mumkin.
 MAX_CONCURRENT_DOWNLOADS = int(os.environ.get("MAX_CONCURRENT_DOWNLOADS", "8"))
 download_semaphore = asyncio.Semaphore(MAX_CONCURRENT_DOWNLOADS)
+# Bitta yuklash (yt-dlp) shundan uzoq davom etsa to'xtatiladi — aks holda
+# osilib qolgan yuklashlar navbat joylarini abadiy band qilib, hamma
+# foydalanuvchilar "navbatingizni kutmoqdaman" xabarida qolib ketardi.
+DOWNLOAD_HARD_TIMEOUT = int(os.environ.get("DOWNLOAD_HARD_TIMEOUT", "240"))
+# Butun so'rov (yuklash + qayta ishlash + yuborish) uchun yuqori chegara.
+JOB_HARD_TIMEOUT = int(os.environ.get("JOB_HARD_TIMEOUT", "600"))
+
+
+class _JobSlot:
+    """download_semaphore'dan bitta joy oladi va uni JOB_HARD_TIMEOUT
+    soniyadan keyin ish tugamagan bo'lsa ham MAJBURAN bo'shatadi. Shunda bitta
+    osilib qolgan so'rov navbatni abadiy to'sib qo'ya olmaydi."""
+
+    def __init__(self):
+        self._released = False
+        self._handle = None
+
+    def _release(self, reason: str = ""):
+        if self._released:
+            return
+        self._released = True
+        if self._handle:
+            self._handle.cancel()
+        download_semaphore.release()
+        if reason:
+            log.warning(f"Navbat joyi majburan bo'shatildi: {reason}")
+
+    async def __aenter__(self):
+        await download_semaphore.acquire()
+        self._handle = asyncio.get_running_loop().call_later(
+            JOB_HARD_TIMEOUT, self._release, f"so'rov {JOB_HARD_TIMEOUT}s dan oshdi")
+        return self
+
+    async def __aexit__(self, *exc):
+        self._release()
+        return False
 
 # Instagram — proxy, yt-dlp versiyasi va cookie barchasi sog'lom bo'lsa ham,
 # bitta cookie/akkaunt sessiyasiga bir vaqtning o'zida ko'p (ketma-ket, tez)
@@ -1451,7 +1487,12 @@ async def _download_with_retry(url: str, ydl_opts: dict, attempts: int = 3) -> d
     json_error_patterns = ("failed to parse json", "jsondecodeerror", "expecting value")
     for attempt in range(1, attempts + 1):
         try:
-            return await asyncio.to_thread(_download_video_sync, url, ydl_opts)
+            try:
+                return await asyncio.wait_for(
+                    asyncio.to_thread(_download_video_sync, url, ydl_opts), timeout=DOWNLOAD_HARD_TIMEOUT)
+            except asyncio.TimeoutError:
+                raise yt_dlp.utils.DownloadError(
+                    f"ERROR: download timed out after {DOWNLOAD_HARD_TIMEOUT}s (unsupported url)")
         except yt_dlp.utils.DownloadError as e:
             last_error = e
             err_text = str(e).lower()
@@ -1523,26 +1564,52 @@ IMAGE_CAPTION = (
 
 async def _send_media_album(bot: Bot, chat_id: int, paths: list, caption: str) -> None:
     """Bir nechta rasm/videoni Telegram albomi qilib yuboradi (10 tadan bo'lib,
-    jami 30 tagacha). Izoh birinchi faylga qo'yiladi."""
+    jami 30 tagacha). Izoh birinchi faylga qo'yiladi. Albom Telegram uchun
+    juda katta bo'lsa (Request Entity Too Large), fayllar bittadan yuboriladi,
+    50 MB dan kattalari tashlab ketiladi — bitta katta fayl butun so'rovni
+    yiqitmasin."""
+    from aiogram.exceptions import TelegramEntityTooLarge
     video_exts = (".mp4", ".mov", ".webm")
-    for i in range(0, min(len(paths), 30), 10):
+    limit = 49 * 1024 * 1024
+    paths = [p for p in paths if os.path.exists(p) and os.path.getsize(p) <= limit][:30]
+    if not paths:
+        raise RuntimeError("Yuborish uchun mos fayl qolmadi (hammasi juda katta)")
+    cap_used = False
+
+    async def _one(p, cap):
+        if p.lower().endswith(video_exts):
+            await bot.send_video(chat_id=chat_id, video=FSInputFile(p), caption=cap, supports_streaming=True)
+        else:
+            await bot.send_photo(chat_id=chat_id, photo=FSInputFile(p), caption=cap)
+
+    for i in range(0, len(paths), 10):
         chunk = paths[i:i + 10]
-        cap = caption if i == 0 else None
+        cap = None if cap_used else caption
         if len(chunk) == 1:
-            p = chunk[0]
-            if p.lower().endswith(video_exts):
-                await bot.send_video(chat_id=chat_id, video=FSInputFile(p), caption=cap, supports_streaming=True)
-            else:
-                await bot.send_photo(chat_id=chat_id, photo=FSInputFile(p), caption=cap)
+            await _one(chunk[0], cap)
+            cap_used = True
             continue
-        media = [
-            InputMediaVideo(media=FSInputFile(p), supports_streaming=True) if p.lower().endswith(video_exts)
-            else InputMediaPhoto(media=FSInputFile(p))
-            for p in chunk
-        ]
-        if cap:
-            media[0].caption = cap
-        await bot.send_media_group(chat_id=chat_id, media=media)
+        total = sum(os.path.getsize(p) for p in chunk)
+        if total <= limit:
+            media = [
+                InputMediaVideo(media=FSInputFile(p), supports_streaming=True) if p.lower().endswith(video_exts)
+                else InputMediaPhoto(media=FSInputFile(p))
+                for p in chunk
+            ]
+            if cap:
+                media[0].caption = cap
+            try:
+                await bot.send_media_group(chat_id=chat_id, media=media)
+                cap_used = True
+                continue
+            except TelegramEntityTooLarge:
+                log.info("Albom juda katta — fayllar bittadan yuboriladi")
+        for p in chunk:
+            try:
+                await _one(p, None if cap_used else caption)
+                cap_used = True
+            except TelegramEntityTooLarge:
+                log.info(f"Fayl juda katta, o'tkazib yuborildi: {os.path.basename(p)}")
 
 
 def _build_image_caption(izoh: str = "") -> str:
@@ -2483,6 +2550,10 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
         "quiet": True,
         "no_warnings": True,
         "max_filesize": MAX_TELEGRAM_MB * 1024 * 1024,
+        # Osilib qolgan ulanish navbatni abadiy band qilmasin.
+        "socket_timeout": 30,
+        # Jonli efir (live) cheksiz yuklanadi — uni o'tkazib yuboramiz.
+        "match_filter": yt_dlp.utils.match_filter_func("!is_live"),
     }
     if IG_COOKIES_FILE and "instagram.com" in url:
         ydl_opts["cookiefile"] = IG_COOKIES_FILE
@@ -2561,7 +2632,7 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
             await safe_edit(status, t("queued", lang))
 
         api_paths = None
-        async with download_semaphore:
+        async with _JobSlot():
             if was_queued:
                 await safe_edit(status, t("downloading", lang))
             # Instagram tartibi:
@@ -2594,6 +2665,14 @@ async def handle_link(message: Message, bot: Bot, state: FSMContext):
                 ig_caption_task = asyncio.create_task(ig_api.fetch_caption(url, PROXY_URL))
                 try:
                     api_media = await ig_api.fetch_media(url)
+                    # Story havolasi bo'lsa API butun story'larni qaytaradi —
+                    # faqat havoladagi aynan o'sha story'ni qoldiramiz.
+                    _sm = re.search(r"/stories/[^/]+/(\d+)", url)
+                    if _sm and len(api_media) > 1:
+                        _only = [it for it in api_media if _sm.group(1) in json.dumps(it)]
+                        if _only:
+                            api_media = _only
+                        log.info(f"Story: {len(api_media)} ta media tanlandi")
                 except Exception as api_err:
                     ig_caption_task.cancel()
                     log.warning(f"IG API ham ishlamadi: {api_err}")
