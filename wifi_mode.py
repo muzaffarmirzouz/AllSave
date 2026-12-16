@@ -117,6 +117,12 @@ TEXTS = {
             "Sahifa yopilib qolgan bo'lsa: Wi-Fi'dan uzilib, qayta ulaning."
         ),
         "error": "😕 Xatolik yuz berdi. Birozdan keyin /wifi deb qayta yozing.",
+        "rules": (
+            "⚠️ <b>Namcity Free WiFi qoidalari</b>\n\n"
+            "🚫 Kattalar (18+) va diniy-ekstremistik saytlar bloklangan.\n"
+            "📝 Har bir ulanish telefon raqamingiz bilan qayd etiladi.\n\n"
+            "Kodni ishlatish bilan siz shu qoidalarga rozilik bildirasiz."
+        ),
     },
     "ru": {
         "ask_phone": (
@@ -144,6 +150,12 @@ TEXTS = {
             "Если страница закрылась: отключитесь от Wi-Fi и подключитесь снова."
         ),
         "error": "😕 Произошла ошибка. Попробуйте позже, написав /wifi.",
+        "rules": (
+            "⚠️ <b>Правила Namcity Free WiFi</b>\n\n"
+            "🚫 Сайты для взрослых (18+) и религиозно-экстремистские сайты заблокированы.\n"
+            "📝 Каждое подключение записывается вместе с вашим номером телефона.\n\n"
+            "Используя код, вы соглашаетесь с этими правилами."
+        ),
     },
 }
 
@@ -366,6 +378,8 @@ async def _issue_or_ask(message_target: Message, bot: Bot, user, lang: str):
         await message_target.answer(wt("error", lang))
         return
     logger.info(f"WiFi kod berildi: user={user.id} phone={phone} code={code}")
+    await message_target.answer(wt("rules", lang), parse_mode="HTML",
+                                reply_markup=ReplyKeyboardRemove())
     await message_target.answer(
         wt("code", lang, code=html.escape(code), minutes=_minutes()),
         parse_mode="HTML", reply_markup=ReplyKeyboardRemove(),
