@@ -58,6 +58,7 @@ import ig_api
 
 # Kalit (key) tarqatish — "key" so'ziga navbatdagi kalit; adminlar /addkey bilan qo'shadi.
 from keys_mode import keys_router
+from wifi_mode import wifi_router, start_wifi_web
 
 
 class WatermarkStates(StatesGroup):
@@ -2935,6 +2936,8 @@ async def main():
     # keys_router ENG BIRINCHI: u faqat aniq "key" so'zi va admin kalit
     # buyruqlarini (/addkey, /keys, /delkey, /clearkeys) ushlaydi —
     # kalit ichida havola bo'lsa ham boshqa bo'limlar uni olib ketmaydi.
+    # wifi_router: faqat "/start wifi", /wifi, kontakt (raqam) va wifi_check'ni ushlaydi.
+    dp.include_router(wifi_router)
     dp.include_router(keys_router)
     dp.include_router(clip_router)
     dp.include_router(caption_router)
@@ -2953,6 +2956,7 @@ async def main():
         BotCommand(command="captionoff", description="Titr qo'shishni o'chirish"),
         BotCommand(command="clip", description="YouTube videodan kerakli qismni qirqib olish"),
         BotCommand(command="music", description="Musiqa qidirish va videodagi musiqani aniqlash"),
+        BotCommand(command="wifi", description="Namcity Free WiFi uchun bepul kod olish"),
     ]
     # Hamma foydalanuvchi uchun umumiy (standart) buyruqlar ro'yxati —
     # cookies buyruqlari BU YERDA YO'Q, shuning uchun oddiy foydalanuvchilar
@@ -2974,6 +2978,7 @@ async def main():
         BotCommand(command="clearkeys", description="Barcha kalitlarni o'chirish"),
         BotCommand(command="pause", description="Kalit berishni to'xtatish (\"KEYlar yangilanmoqda\")"),
         BotCommand(command="resume", description="Kalit berishni qayta yoqish"),
+        BotCommand(command="wifistat", description="WiFi: bugun berilgan kodlar"),
     ]
     for owner_id in OWNER_CHAT_IDS:
         try:
@@ -2996,6 +3001,12 @@ async def main():
                 log.warning(f"Adminga ({owner_id}) Apify xabarini yuborib bo'lmadi: {e}")
 
     _apify_monitor = ig_api.start_monitor(_alert_owners, os.path.dirname(os.path.abspath(DB_PATH)))
+
+    # Namcity WiFi: router kodlarni shu HTTP server orqali oladi.
+    try:
+        await start_wifi_web()
+    except Exception as e:
+        log.warning(f"WiFi HTTP serverni ishga tushirib bo'lmadi: {e}")
 
     log.info("Video bot ishga tushmoqda...")
     await dp.start_polling(bot, allowed_updates=["message", "callback_query"])
