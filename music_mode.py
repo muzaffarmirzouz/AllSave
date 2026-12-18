@@ -48,6 +48,8 @@ from collections import OrderedDict
 from typing import Optional
 
 import yt_dlp
+
+import yt_api
 from aiogram import Router, F, Bot
 from aiogram.enums import ChatAction
 from aiogram.filters import Command
@@ -462,6 +464,36 @@ def _download_mp3_sync(video_id: str, tmp_dir: str) -> dict:
     }
 
 
+async def _get_mp3(item: dict, tmp_dir: str) -> dict:
+    """MP3'ni oladi: 1) odatiy yo'l; 2) YouTube bot-tekshiruvida ikkinchi yo'l
+    (proxy <-> direct); 3) ikkalasi ham bloklansa — Apify zaxirasi."""
+    B = bot_mod()
+    for attempt in (1, 2):
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir), timeout=240)
+        except yt_dlp.utils.DownloadError as e:
+            if not B.yt_is_botcheck(e):
+                raise
+            if attempt == 1 and B.yt_report_botcheck():
+                logger.info("music: YouTube bot-tekshiruvi — boshqa yo'l bilan qayta urinilmoqda")
+                continue
+            if not yt_api.enabled():
+                raise
+            break
+    logger.info("music: Apify zaxirasi ishga tushdi")
+    return await asyncio.to_thread(_apify_mp3_sync, item["id"], tmp_dir)
+
+
+def _apify_mp3_sync(video_id: str, tmp_dir: str) -> dict:
+    r = yt_api.download(f"https://www.youtube.com/watch?v={video_id}", tmp_dir, audio=True,
+                        max_mb=SEND_LIMIT_MB)
+    artist, title = _split_artist_title(r["title"], r["uploader"])
+    path = _embed_cover_sync(r["path"], title, artist)
+    return {"path": path, "title": title, "artist": artist,
+            "duration": r["duration"] or None, "thumb": _brand_thumb()}
+
+
 # ----------------------------------------------------------- qidiruv natijasi
 
 def _store_search(query: str, items: list) -> str:
@@ -733,16 +765,7 @@ async def cb_select(callback: CallbackQuery, bot: Bot):
             except Exception:
                 pass
             t0 = time.monotonic()
-            try:
-                res = await asyncio.wait_for(
-                    asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir), timeout=240)
-            except yt_dlp.utils.DownloadError as e:
-                B = bot_mod()
-                if not (B.yt_is_botcheck(e) and B.yt_report_botcheck()):
-                    raise
-                logger.info("music: YouTube bot-tekshiruvi — boshqa yo'l bilan qayta urinilmoqda")
-                res = await asyncio.wait_for(
-                    asyncio.to_thread(_download_mp3_sync, item["id"], tmp_dir), timeout=240)
+            res = await _get_mp3(item, tmp_dir)
             t_dl = time.monotonic() - t0
 
         size_mb = os.path.getsize(res["path"]) / (1024 * 1024)

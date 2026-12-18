@@ -46,6 +46,8 @@ import uuid
 from typing import Optional, Tuple
 
 import yt_dlp
+
+import yt_api
 from aiogram import Router, F, Bot
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
@@ -589,6 +591,22 @@ def _cut_from_full_sync(tmp_dir: str, info: dict, holder: dict) -> dict:
     }
 
 
+def _clip_via_apify_sync(url: str, start: int, end: int, tmp_dir: str) -> dict:
+    """YouTube botni bloklaganda: to'liq videoni Apify orqali olib, lokal qirqadi."""
+    r = yt_api.download(
+        url, tmp_dir, audio=False, max_mb=int(os.environ.get("YT_APIFY_CLIP_MAX_MB", "800")),
+        quality=os.environ.get("YT_APIFY_CLIP_QUALITY", "480"),
+        max_usd=float(os.environ.get("YT_APIFY_CLIP_MAX_USD", "0.60")),
+    )
+    holder = {"start": start, "end": end}
+    dur = r.get("duration") or 0
+    if dur:
+        if start >= dur:
+            raise ClipError("out_of_range", dur=fmt_time(dur))
+        holder["end"] = min(end, dur)
+    return _cut_from_full_sync(tmp_dir, {"title": r["title"]}, holder)
+
+
 def _clean_dir(tmp_dir: str) -> None:
     for p in glob.glob(os.path.join(tmp_dir, "*")):
         try:
@@ -630,6 +648,16 @@ async def _download_with_retry(url: str, start: int, end: int, tmp_dir: str, on_
                 except yt_dlp.utils.DownloadError as e2:
                     e, err = e2, str(e2).lower()
                     logger.warning(f"/clip ikkinchi yo'l ham xato: {e2}")
+            if _B.yt_is_botcheck(e) and yt_api.enabled():
+                await asyncio.to_thread(_clean_dir, tmp_dir)
+                logger.info("/clip: Apify zaxirasi ishga tushdi")
+                try:
+                    return await asyncio.to_thread(_clip_via_apify_sync, url, start, end, tmp_dir)
+                except ClipError:
+                    raise
+                except Exception as ex:
+                    logger.warning(f"/clip Apify ham ishlamadi: {ex}")
+                    raise e
             if not CLIP_FALLBACK or any(p in err for p in permanent_words):
                 if on_diag is not None and fast_diag:
                     await on_diag(fast_diag)
@@ -647,6 +675,15 @@ async def _download_with_retry(url: str, start: int, end: int, tmp_dir: str, on_
         return await asyncio.to_thread(_clip_download_sync, url, start, end, tmp_dir, True, source_height)
     except (yt_dlp.utils.DownloadError, ClipError) as e:
         logger.warning(f"/clip zaxira usul ham xato berdi: {e}")
+        if isinstance(e, yt_dlp.utils.DownloadError) and _bot_mod().yt_is_botcheck(e) and yt_api.enabled():
+            try:
+                await asyncio.to_thread(_clean_dir, tmp_dir)
+                logger.info("/clip: Apify zaxirasi ishga tushdi")
+                return await asyncio.to_thread(_clip_via_apify_sync, url, start, end, tmp_dir)
+            except ClipError:
+                raise
+            except Exception as ex:
+                logger.warning(f"/clip Apify ham ishlamadi: {ex}")
         if on_diag is not None and fast_diag:
             await on_diag(fast_diag)
         raise

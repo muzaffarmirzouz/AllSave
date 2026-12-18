@@ -55,6 +55,7 @@ from music_mode import music_router, find_music_keyboard
 # Instagram'ni cookie'siz yuklash — tashqi API (Railway: APIFY_TOKEN).
 # Token bo'lmasa o'chiq turadi; xato bersa bot eskicha yt-dlp yo'liga qaytadi.
 import ig_api
+import yt_api
 
 # Kalit (key) tarqatish — "key" so'ziga navbatdagi kalit; adminlar /addkey bilan qo'shadi.
 from keys_mode import keys_router
@@ -1509,6 +1510,24 @@ PERMANENT_DL_ERROR_PATTERNS = (
 )
 
 
+async def _yt_apify_fallback(url: str, ydl_opts: dict):
+    """YouTube botni bloklaganda videoni Apify orqali oladi. Olinmasa None."""
+    if not yt_api.enabled():
+        return None
+    tmpl = ydl_opts.get("outtmpl")
+    if isinstance(tmpl, dict):
+        tmpl = tmpl.get("default") or next(iter(tmpl.values()), "")
+    out_dir = os.path.dirname(tmpl or "") or tempfile.mkdtemp()
+    log.info("YouTube: Apify zaxirasi ishga tushdi")
+    try:
+        r = await asyncio.to_thread(yt_api.download, url, out_dir, False, MAX_TELEGRAM_MB)
+    except Exception as ex:
+        log.warning(f"YT API ham ishlamadi: {ex}")
+        return None
+    return {"path": r["path"], "title": r["title"], "description": "",
+            "uploader": r["uploader"], "vcodec": ""}
+
+
 async def _download_with_retry(url: str, ydl_opts: dict, attempts: int = 3) -> dict:
     """Vaqtinchalik tarmoq/bloklanish xatolarida bir necha marta qayta urinadi
     (kutish bilan), doimiy xatolarda (masalan noto'g'ri havola) darhol
@@ -1549,7 +1568,15 @@ async def _download_with_retry(url: str, ydl_opts: dict, attempts: int = 3) -> d
                             asyncio.to_thread(_download_video_sync, url, ydl_opts), timeout=DOWNLOAD_HARD_TIMEOUT)
                     except asyncio.TimeoutError:
                         raise yt_dlp.utils.DownloadError("ERROR: download timed out (unsupported url)")
-                raise
+                    except yt_dlp.utils.DownloadError as e2:
+                        if not yt_is_botcheck(e2):
+                            raise
+                        e = e2
+                # Ikkala yo'l ham bloklangan — Apify zaxirasi (cookie'siz).
+                res = await _yt_apify_fallback(url, ydl_opts)
+                if res:
+                    return res
+                raise e
             # Doimiy xatolar (havola noto'g'ri, video yopiq/o'chirilgan, postda
             # video yo'q) — qayta urinish foyda bermaydi, faqat foydalanuvchini
             # 12 soniya kuttirib, yuklash navbatini band qiladi. Darhol
