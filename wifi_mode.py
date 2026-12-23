@@ -469,43 +469,46 @@ LOGIN_HTML = """<!DOCTYPE html>
 <title>Namcity Free WiFi</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;
-background:#0d0f14;color:#f2f2f2;display:flex;align-items:center;justify-content:center;padding:20px}
-.card{width:100%;max-width:380px;background:#171a22;border:1px solid #262a35;border-radius:18px;padding:28px 22px;text-align:center}
-h1{margin:0 0 4px;font-size:26px;letter-spacing:.5px}
+body{margin:0;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#0d0f14;color:#fff;padding:14px}
+.c{max-width:420px;margin:0 auto}
+h1{margin:4px 0 12px;font-size:24px;text-align:center}
 h1 span{color:#ff3b4f}
-.sub{margin:0 0 22px;color:#9aa0ad;font-size:15px}
-.step{background:#0f1218;border-radius:12px;padding:14px;margin:0 0 14px;text-align:left;font-size:15px;line-height:1.45}
-.step b{color:#fff}
-a.tg{display:block;background:#2aa3e0;color:#fff;text-decoration:none;font-weight:600;
-border-radius:12px;padding:14px;margin:0 0 18px;font-size:16px}
-input{width:100%;font-size:26px;letter-spacing:8px;text-align:center;padding:14px;border-radius:12px;
-border:1px solid #333a48;background:#0f1218;color:#fff;margin:0 0 12px}
-button{width:100%;background:#ff3b4f;color:#fff;border:0;border-radius:12px;padding:15px;font-size:17px;font-weight:700}
-.err{color:#ff6b7a;margin:0 0 12px;font-size:14px}
-.foot{margin-top:18px;color:#6b7280;font-size:12px}
+.w{background:#ff3b4f;border-radius:14px;padding:14px;text-align:center;font-size:17px;line-height:1.35;font-weight:700}
+.t{font-size:46px;font-weight:800;letter-spacing:2px;margin-top:4px}
+.s{display:flex;gap:10px;align-items:flex-start;background:#171a22;border-radius:12px;padding:12px;margin-top:10px;font-size:16px;line-height:1.4}
+.n{flex:none;width:30px;height:30px;border-radius:50%;background:#2aa3e0;font-weight:800;display:flex;align-items:center;justify-content:center}
+a.tg{display:block;background:#2aa3e0;color:#fff;text-decoration:none;font-weight:800;border-radius:12px;padding:15px;margin-top:10px;text-align:center;font-size:17px}
+input{width:100%;font-size:30px;letter-spacing:8px;text-align:center;padding:14px;border-radius:12px;border:2px solid #2aa3e0;background:#0f1218;color:#fff;margin-top:10px}
+button{width:100%;background:#22c55e;color:#fff;border:0;border-radius:12px;padding:17px;font-size:19px;font-weight:800;margin-top:10px}
+.e{background:#3a1218;color:#ff8a97;border-radius:10px;padding:10px;margin-top:10px;text-align:center}
+.f{margin-top:14px;color:#8b93a3;font-size:13px;text-align:center;line-height:1.5}
 </style></head>
-<body><div class="card">
-<h1>NAMCITY <span>FREE</span> WIFI</h1>
-<p class="sub">2 soat bepul internet</p>
-<div class="step"><b>1.</b> Telegram'da kod oling — botga <b>/wifi</b> deb yozing yoki pastdagi tugmani bosing.</div>
-<a class="tg" href="https://t.me/__BOT__?start=wifi">📲 Telegram'da kod olish</a>
-<div class="step"><b>2.</b> Botdan kelgan 6 xonali kodni shu yerga yozing:</div>
-$(if error)<p class="err">Kod noto'g'ri yoki eskirgan. Yangi kod oling.</p>$(endif)
+<body><div class="c">
+<h1>NAMCITY <span>FREE WIFI</span></h1>
+<div class="w">DIQQAT! Telegram hozir faqat 5 daqiqa tekin ishlaydi.<br>Shu vaqt ichida kod oling!<div class="t" id="t">5:00</div></div>
+<div class="s"><div class="n">1</div><div>Bu sahifani <b>YOPMANG</b>.</div></div>
+<div class="s"><div class="n">2</div><div>Telegramni oching va <b>@__BOT__</b> ga <b>/wifi</b> deb yozing.</div></div>
+<a class="tg" href="https://t.me/__BOT__?start=wifi">Botni ochish</a>
+<div class="s"><div class="n">3</div><div>Raqamingizni yuboring va kanallarga obuna bo'ling. Bot sizga <b>6 xonali kod</b> beradi.</div></div>
+<div class="s"><div class="n">4</div><div>Kodni shu yerga yozing:</div></div>
+$(if error)<div class="e">Kod noto'g'ri yoki eskirgan. Botdan yangi kod oling.</div>$(endif)
 <form name="login" action="$(link-login-only)" method="post" onsubmit="return go()">
 <input type="hidden" name="dst" value="$(link-orig)">
 <input type="hidden" name="popup" value="false">
 <input type="hidden" name="username" value="">
 <input type="hidden" name="password" value="">
-<input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="••••••" autocomplete="one-time-code">
-<button type="submit">Internetga ulanish</button>
+<input id="code" inputmode="numeric" maxlength="6" placeholder="------" autocomplete="one-time-code">
+<button type="submit">INTERNETNI YOQISH</button>
 </form>
-<p class="foot">Namcity Games · Telegram ochilmasa, ilovani o'zingiz oching va @__BOT__ ga /wifi yozing</p>
+<div class="f">2 soat bepul internet &middot; kuniga 1 marta<br>Sahifa yopilib qolsa: Wi-Fi'dan uzilib, qayta ulaning.<br>Namcity Games</div>
 </div>
 <script>
 function go(){var c=document.getElementById('code').value.replace(/\\D/g,'');
-if(c.length!==6){alert('6 xonali kodni yozing');return false;}
+if(c.length!==6){alert('Botdan kelgan 6 xonali kodni yozing');return false;}
 document.login.username.value=c;document.login.password.value=c;return true;}
+var s=300,el=document.getElementById('t');
+setInterval(function(){if(s>0)s--;var m=Math.floor(s/60),x=s%60;el.innerHTML=m+':'+(x<10?'0':'')+x;
+if(s===0)el.innerHTML='Vaqt tugadi';},1000);
 </script>
 </body></html>
 """
