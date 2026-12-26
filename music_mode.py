@@ -83,6 +83,7 @@ REC_MAX_CONCURRENT = int(os.getenv("MUSIC_REC_MAX_CONCURRENT", "3"))
 rec_semaphore = asyncio.Semaphore(REC_MAX_CONCURRENT)
 
 SEND_LIMIT_MB = 50
+MUSIC_APIFY = os.environ.get("MUSIC_APIFY", "0").strip() == "1"
 
 # Har bir MP3 ichiga (ID3 muqova) va Telegram'dagi kichik rasmga botning
 # o'z reklama rasmi qo'yiladi. Rasmni almashtirish uchun shunchaki
@@ -478,7 +479,9 @@ async def _get_mp3(item: dict, tmp_dir: str) -> dict:
             if attempt == 1 and B.yt_report_botcheck():
                 logger.info("music: YouTube bot-tekshiruvi — boshqa yo'l bilan qayta urinilmoqda")
                 continue
-            if not yt_api.enabled():
+            # Musiqa uchun Apify ishlatilmaydi (pul tez tugaydi).
+            # Qayta yoqish: Railway Variables -> MUSIC_APIFY=1.
+            if not (MUSIC_APIFY and yt_api.enabled()):
                 raise
             break
     logger.info("music: Apify zaxirasi ishga tushdi")
